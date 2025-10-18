@@ -1,0 +1,39 @@
+- name: Discover running EC2 instances
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Get all running instances
+      amazon.aws.ec2_instance_info:
+        region: "eu-north-1"
+        filters:
+          instance-state-name: running
+      register: ec2_instances
+
+    - name: Debug discovered instances
+      debug:
+        msg: "Found instances: {{ ec2_instances.instances }}"
+
+    - name: Add discovered hosts to in-memory inventory
+      add_host:
+        name: "{{ item.public_ip_address }}"
+        groups: discovered_instances
+        ansible_user: "ubuntu"
+        ansible_ssh_private_key_file: "./cloud-key.pem"
+      loop: "{{ ec2_instances.instances }}"
+
+- name: Reboot Instances via SSH Command
+  hosts: discovered_instances
+  become: true
+  gather_facts: false
+  tasks:
+    - name: "Trigger reboot with 'sudo reboot' command"
+      command: /sbin/shutdown -r now "Reboot triggered by Ansible"
+      async: 1
+      poll: 0
+      ignore_errors: true
+
+    - name: "✅ Wait for server to come back online"
+      wait_for_connection:
+        delay: 20
+        timeout: 400

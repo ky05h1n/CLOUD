@@ -1,0 +1,64 @@
+---
+- name: Manage EC2 instances
+  hosts: localhost
+  connection: local
+  gather_facts: no
+  vars:
+    aws_region: "eu-north-1"
+    action: "start"   
+    instance_name: "wordpress-server" 
+
+  tasks:
+    - name: Find EC2 instances with tag Name={{ instance_name }}
+      amazon.aws.ec2_instance_info:
+        region: "{{ aws_region }}"
+        filters:
+          "tag:Name": "{{ instance_name }}"
+      register: ec2_info
+
+    - name: Fail if no instances found
+      ansible.builtin.fail:
+        msg: "No EC2 instances found with Name tag '{{ instance_name }}'."
+      when: ec2_info.instances | length == 0
+
+    - name: Extract instance IDs
+      set_fact:
+        instance_ids: "{{ ec2_info.instances | map(attribute='instance_id') | list }}"
+
+    - name: FullReboot instances
+      amazon.aws.ec2_instance:
+        region: "{{ aws_region }}"
+        instance_ids: "{{ instance_ids }}"
+        state: restarted
+      
+    - name: Get all running instances
+      amazon.aws.ec2_instance_info:
+        region: "eu-north-1"
+        filters:
+          instance-state-name: running
+      register: refreshed_info
+    
+    - name: Update inventory file with new IPs
+      ansible.builtin.copy:
+        dest: ../ansible_inv/inv.ini
+        content: |
+          [cloud_1]
+          {% for instance in refreshed_info.instances %}
+          {{ instance.public_ip_address }} ansible_user=ubuntu ansible_ssh_private_key_file=./cloud-key.pem
+          {% endfor %}
+
+    - name: Debug discovered instances
+      debug:
+        msg: "Found instances: {{ refreshed_info.instances }}"
+
+    - name: Add discovered hosts to in-memory inventory
+      add_host:
+        name: "{{ item.public_ip_address }}"
+        groups: discovered_instances
+        ansible_user: "ubuntu"
+        ansible_ssh_private_key_file: "./cloud-key.pem"
+      loop: "{{ refreshed_info.instances }}"
+  
+    - name: Show result
+      debug:
+        msg: "Action '{{ action }}' applied to {{ instance_ids | length }} instance(s)."

@@ -1,0 +1,73 @@
+---
+- name: Manage EC2 instances
+  hosts: localhost
+  connection: local
+  gather_facts: no
+  vars:
+    aws_region: "eu-north-1"
+    action: "start"   
+    instance_name: "wordpress-server"
+
+  tasks:
+    - name: Find EC2 instances with tag Name={{ instance_name }}
+      amazon.aws.ec2_instance_info:
+        region: "{{ aws_region }}"
+        filters:
+          "tag:Name": "{{ instance_name }}"
+      register: ec2_info
+
+    - name: Fail if no instances found
+      ansible.builtin.fail:
+        msg: "No EC2 instances found with Name tag '{{ instance_name }}'."
+      when: ec2_info.instances | length == 0
+
+    - name: Extract instance IDs
+      set_fact:
+        instance_ids: "{{ ec2_info.instances | map(attribute='instance_id') | list }}"
+
+    - name: Start instances
+      amazon.aws.ec2_instance:
+        region: "{{ aws_region }}"
+        instance_ids: "{{ instance_ids }}"
+        state: running
+
+    - name: Refresh instance info after start
+      amazon.aws.ec2_instance_info:
+        region: "{{ aws_region }}"
+        filters:
+          "tag:Name": "{{ instance_name }}"
+      register: refreshed_info
+
+    - name: Wait for instances to have public IPs
+      amazon.aws.ec2_instance_info:
+        region: "{{ aws_region }}"
+        filters:
+          "tag:Name": "{{ instance_name }}"
+      register: refreshed_info
+      until: refreshed_info.instances | selectattr('public_ip_address', 'defined') | selectattr('public_ip_address') | list | length == instance_ids | length
+      retries: 10
+      delay: 10
+
+    - name: Update inventory file with new IPs (only running)
+      ansible.builtin.copy:
+        dest: ../ansible_inv/inv.ini
+        content: |
+          [cloud_1]
+          {% for instance in refreshed_info.instances
+            if instance.state.name == "running"
+            and instance.public_ip_address is defined and instance.public_ip_address %}
+          {{ instance.public_ip_address }} ansible_user=ubuntu ansible_ssh_private_key_file=./cloud-key.pem
+          {% endfor %}
+   
+    - name: Add refreshed hosts to in-memory inventory (only running)
+      add_host:
+        name: "wordpress-ec2-{{ item.instance_id }}"
+        ansible_host: "{{ item.public_ip_address }}"
+        ansible_user: ubuntu
+        ansible_ssh_private_key_file: "./cloud-key.pem"
+        groups: cloud_1
+      loop: "{{ refreshed_info.instances | selectattr('state.name', 'equalto', 'running') | selectattr('public_ip_address', 'defined') | selectattr('public_ip_address') | list }}"
+
+    - name: Show result
+      debug:
+        msg: "Action '{{ action }}' applied to {{ instance_ids | length }} instance(s)."

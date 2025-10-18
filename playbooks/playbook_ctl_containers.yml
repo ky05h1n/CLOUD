@@ -1,0 +1,13 @@
+---
+- name: Docker Cleanup Playbook
+  hosts: cloud_1
+  become: yes
+  vars:
+    project_dir: "/home/{{ ansible_user }}/"
+    make_target: "{{ make_target }}"
+
+  tasks:
+    - name: Run Makefile target inside the project directory
+      ansible.builtin.shell: make {{ make_target }}
+      args:
+        chdir: "{{ project_dir }}"
